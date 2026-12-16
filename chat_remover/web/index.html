@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>本地会话清理 · ChatGPT/Codex</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">⌫</div>
+      <div>
+        <h1>本地会话清理</h1>
+        <p class="sub">ChatGPT / Codex 桌面版 · 只读写本机数据</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="app-status" class="pill">扫描中…</span>
+      <button id="refresh-btn" class="btn btn-ghost" type="button">重新扫描</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="stats" class="stats" aria-label="概览"></section>
+    <section id="app-notice" class="notice" hidden></section>
+
+    <nav class="tabs" id="tabs" aria-label="视图">
+      <button class="tab active" data-tab="threads" type="button">会话 <span class="tab-count" id="tab-threads-count"></span></button>
+      <button class="tab" data-tab="directories" type="button">项目目录 <span class="tab-count" id="tab-directories-count"></span></button>
+      <button class="tab" data-tab="projects" type="button">项目 <span class="tab-count" id="tab-projects-count"></span></button>
+      <button class="tab" data-tab="orphans" type="button">孤儿残留 <span class="tab-count" id="tab-orphans-count"></span></button>
+    </nav>
+
+    <section id="panel" class="panel"></section>
+    <footer id="footer" class="footer"></footer>
+  </main>
+
+  <div id="modal-root"></div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>
