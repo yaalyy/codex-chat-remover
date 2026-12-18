@@ -14,6 +14,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -1150,8 +1151,11 @@ class RemoverTests(unittest.TestCase):
 
         # SingletonLock with a live pid must be detected as running.
         lock = self.fix.support / "SingletonLock"
-        os.symlink(f"{socket.gethostname()}-{os.getpid()}", lock)
-        self.assertTrue(self.fix.snapshot()["app_running"]["running"])
+        # Simulate the macOS lock without requiring Windows symlink privileges.
+        with patch.object(Path, "is_symlink", lambda p: p == lock), patch(
+            "chat_remover.util.os.readlink", return_value=f"{socket.gethostname()}-{os.getpid()}"
+        ):
+            self.assertTrue(self.fix.snapshot()["app_running"]["running"])
 
     def test_plan_validation_rejects_outside_paths(self):
         bad = {
@@ -1193,6 +1197,13 @@ class RemoverTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn("本地会话清理", page)
 
+            # Windows separators and drive letters must not escape web assets.
+            for asset_path in (r"/assets/..\util.py", r"/assets/C:\Windows\win.ini"):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    request(asset_path)
+                self.assertEqual(caught.exception.code, 404)
+                caught.exception.close()
+
             status, preview = request("/api/preview", {"kind": "threads", "ids": [A]})
             self.assertEqual(status, 200)
             self.assertEqual(preview["plan"]["kind"], "threads")
@@ -1222,6 +1233,7 @@ class RemoverTests(unittest.TestCase):
                 self.fail("expected 400")
             except urllib.error.HTTPError as exc:
                 self.assertEqual(exc.code, 400)
+                exc.close()
 
             status, result = request(
                 "/api/delete", {"kind": "threads", "ids": [A], "confirm": "DELETE"}
@@ -1241,6 +1253,7 @@ class RemoverTests(unittest.TestCase):
                 self.fail("expected 403")
             except urllib.error.HTTPError as exc:
                 self.assertEqual(exc.code, 403)
+                exc.close()
         finally:
             server.shutdown()
             server.server_close()

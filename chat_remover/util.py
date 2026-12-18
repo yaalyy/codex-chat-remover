@@ -3,15 +3,39 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import posixpath
 import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
-from urllib.parse import quote
+
+
+def _default_support_dir(home: Path) -> Path:
+    if sys.platform != "win32":
+        return home / "Library" / "Application Support" / "Codex"
+
+    roaming = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
+    candidates = [roaming / "Codex"]
+    # Store/MSIX installations may redirect Electron's roaming app data.
+    local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+    packages = local / "Packages"
+    try:
+        candidates.extend(
+            package / "LocalCache" / "Roaming" / "Codex"
+            for package in sorted(packages.glob("OpenAI.Codex_*"))
+        )
+    except OSError:
+        pass
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0]
 
 
 def resolve_roots(
@@ -30,12 +54,13 @@ def resolve_roots(
     elif os.environ.get("CODEX_SUPPORT_DIR"):
         support = Path(os.path.expanduser(os.environ["CODEX_SUPPORT_DIR"]))
     else:
-        support = home / "Library" / "Application Support" / "Codex"
-    return codex, support
+        support = _default_support_dir(home)
+    return codex.resolve(), support.resolve()
 
 
 def sqlite_uri(path: Path, mode: str = "ro", immutable: bool = False) -> str:
-    uri = f"file:{quote(str(Path(path).resolve()))}?mode={mode}"
+    # as_uri handles drive letters, UNC paths and reserved URI characters.
+    uri = f"{Path(path).resolve().as_uri()}?mode={mode}"
     if immutable:
         uri += "&immutable=1"
     return uri
@@ -237,12 +262,43 @@ def normalize_dir(value: Any) -> str:
     if not text:
         return ""
     try:
-        return os.path.normpath(os.path.expanduser(text))
+        text = os.path.expanduser(text)
+        # Keep POSIX paths (including WSL project paths) distinct on Windows.
+        # Windows paths compare without case and separator differences.
+        if ntpath.splitdrive(text)[0] or "\\" in text:
+            text = text.replace("/", "\\")
+            if text.lower().startswith("\\\\?\\unc\\"):
+                text = "\\\\" + text[8:]
+            elif text.startswith("\\\\?\\"):
+                text = text[4:]
+            return ntpath.normcase(ntpath.normpath(text))
+        return posixpath.normpath(text)
     except (OSError, ValueError):
         return text
 
 
 def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        # os.kill(pid, 0) terminates processes on Windows. Query a handle instead.
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no PID
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0: exited
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
@@ -254,10 +310,79 @@ def pid_alive(pid: int) -> bool:
         return False
 
 
+def _windows_processes() -> List[Tuple[str, int]]:
+    """Enumerate process names with Toolhelp; no WMI or shell commands needed."""
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    for name in ("Process32FirstW", "Process32NextW"):
+        function = getattr(kernel32, name)
+        function.argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessEntry))
+        function.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        entry = ProcessEntry()
+        entry.dwSize = ctypes.sizeof(entry)
+        found = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        processes = []
+        while found:
+            processes.append((entry.szExeFile, int(entry.th32ProcessID)))
+            found = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        error = ctypes.get_last_error()
+        if error != 18:  # ERROR_NO_MORE_FILES
+            raise ctypes.WinError(error)
+        return processes
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+
+def _detect_windows_app() -> Dict[str, Any]:
+    try:
+        for name, pid in _windows_processes():
+            if name.lower() in {"codex.exe", "chatgpt.exe"}:
+                return {
+                    "running": True,
+                    "detail": f"检测到正在运行的 ChatGPT/Codex（{name}，pid {pid}），请先完全退出应用及同名命令行进程。",
+                }
+    except OSError:
+        # A failed check must not allow deletion while the app may be writing.
+        return {
+            "running": True,
+            "detail": "无法检查 Windows 应用进程，已暂停删除。请检查系统进程查询权限后重新扫描。",
+        }
+    return {"running": False, "detail": "未检测到运行中的 ChatGPT/Codex。"}
+
+
 def detect_app_running(
     support_dir: Path, use_pgrep: bool = False
 ) -> Dict[str, Any]:
-    """Detect a running ChatGPT/Codex Electron app via Chromium SingletonLock."""
+    """Check SingletonLock and optionally the platform's process list.
+
+    use_pgrep is the legacy name of the cross-platform process-check switch.
+    """
+    if use_pgrep and sys.platform == "win32":
+        return _detect_windows_app()
     lock = Path(support_dir) / "SingletonLock"
     if lock.is_symlink():
         try:

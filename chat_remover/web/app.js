@@ -182,7 +182,7 @@ function renderHeader() {
     notice.hidden = false;
     notice.className = 'notice danger';
     notice.innerHTML =
-      '<span>⚠️</span><span>检测到 ChatGPT/Codex 正在运行。浏览与预览不受影响；执行彻底删除前请先完全退出应用（⌘Q），否则本工具会拒绝删除。</span>';
+      `<span>⚠️</span><span>${esc(state.snapshot.app_running.detail)} 浏览与预览不受影响；执行彻底删除前请先从应用菜单或系统托盘完全退出应用。</span>`;
   } else {
     notice.hidden = true;
   }
