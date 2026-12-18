@@ -18,7 +18,7 @@ from .util import human_bytes, resolve_roots
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python3 -m chat_remover",
+        prog="python -m chat_remover",
         description="检查并清理 ChatGPT/Codex 桌面版本地会话记录（自用工具）。",
     )
     parser.add_argument(
@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--support-dir",
         default=None,
-        help="应用支持目录，默认 ~/Library/Application Support/Codex",
+        help="应用支持目录，Windows 自动查找 %%APPDATA%%/Codex 或 Store 数据目录；macOS 默认 ~/Library/Application Support/Codex（也可用 CODEX_SUPPORT_DIR）",
     )
     parser.add_argument(
         "--port",
@@ -52,6 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
     codex_home, support_dir = resolve_roots(args.codex_home, args.support_dir)
 

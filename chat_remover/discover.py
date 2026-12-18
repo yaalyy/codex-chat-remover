@@ -316,7 +316,7 @@ def _scan_attachments(
         pasted = {}
 
     def _ref_from_path(value: Any) -> Optional[str]:
-        m = re.search(r"/attachments/([0-9a-fA-F-]{36})/", str(value))
+        m = re.search(r"/attachments/([0-9a-fA-F-]{36})/", str(value).replace("\\", "/"))
         if m:
             return m.group(1)
         try:

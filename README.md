@@ -9,29 +9,55 @@
 
 ## 快速开始
 
+Windows（PowerShell 或 CMD）：
+
+```powershell
+.\run.cmd
+```
+
+macOS：
+
 ```bash
 ./run.sh
 ```
 
-或：
-
-```bash
-python3 -m chat_remover
-```
+也可以直接运行 `python -m chat_remover`（macOS 通常使用 `python3`）。Windows 启动脚本优先使用
+`py -3`，未安装 Python Launcher 时使用 `python`，并启用 UTF-8 输出。
 
 启动后会自动打开 `http://127.0.0.1:17777/`（端口被占用时自动递增）。按 `Ctrl+C` 停止服务。
 
-要求：macOS + Python 3.9 及以上。
+要求：Windows 或 macOS + Python 3.9 及以上。
 
 ### 常用参数
 
 | 参数 | 说明 |
 | --- | --- |
 | `--codex-home PATH` | 应用数据目录，默认 `~/.codex`（也可用环境变量 `CODEX_HOME`） |
-| `--support-dir PATH` | 应用支持目录，默认 `~/Library/Application Support/Codex`（也可用 `CODEX_SUPPORT_DIR`） |
+| `--support-dir PATH` | 应用支持目录，按系统自动定位，见下文（也可用 `CODEX_SUPPORT_DIR`） |
 | `--port N` | 起始端口，默认 `17777`，占用时自动递增 |
 | `--no-browser` | 启动后不自动打开浏览器 |
 | `--scan` | 只做只读扫描并把 JSON 快照打印到终端 |
+
+### Windows 数据目录
+
+- 会话数据默认读取 `%USERPROFILE%\.codex`，可用 `--codex-home` 或 `CODEX_HOME` 覆盖。
+- 支持目录优先读取 `%APPDATA%\Codex`；不存在时，查找
+  `%LOCALAPPDATA%\Packages\OpenAI.Codex_*\LocalCache\Roaming\Codex` 下已有的目录。
+- macOS 支持目录仍为 `~/Library/Application Support/Codex`。
+- 参数优先于环境变量，环境变量优先于自动定位。若提示找不到目录，可指定实际路径：
+
+```powershell
+.\run.cmd --codex-home "D:\Codex Data\.codex" --support-dir "D:\Codex Data\Codex"
+```
+
+如需先检查扫描结果而不启动网页：
+
+```powershell
+.\run.cmd --scan
+```
+
+Windows 运行中检测通过 Python 标准库调用系统原生进程枚举接口；检测到 `Codex.exe` / `ChatGPT.exe` 时阻止删除，
+同名命令行进程也需先退出。进程检测失败时同样暂停删除，并在网页中显示原因。
 
 ## 功能
 
@@ -104,23 +130,25 @@ python3 -m chat_remover
 
 ## 安全说明
 
-- **删除前必须退出 ChatGPT/Codex**（⌘Q）。工具通过 Chromium `SingletonLock` 和进程检测判断应用是否
+- **删除前必须完全退出 ChatGPT/Codex**（macOS 使用 ⌘Q；Windows 从应用菜单或系统托盘退出）。
+  工具通过 Chromium `SingletonLock` 或系统进程检测判断应用是否
   仍在运行，运行中会拒绝执行删除，避免 SQLite WAL 冲突或删除后被应用重新写回。
 - **删除不可恢复，不备份、不写入废纸篓**。每次删除前会强制展示精确的 dry-run 预览
   （每个数据库表的行数、每个文件/目录及大小），并要求勾选确认 + 手动输入 `DELETE`。
-- 所有删除路径都会校验必须位于 `~/.codex` 或 `~/Library/Application Support/Codex` 之内；
+- 所有删除路径都会校验必须位于选定的会话数据目录或应用支持目录之内；
   越界路径会被拒绝。
 - 不会删除 `~/.codex/worktrees`（可能含用户代码）、`visualizations/`、各类缓存。
 - 服务只监听 `127.0.0.1`，并校验 `Host` 头与 JSON `Content-Type`，避免 DNS rebinding 与跨站请求。
 
 ## 测试
 
-```bash
-python3 -m unittest discover -s tests -v
+```shell
+python -m unittest discover -s tests -v
 ```
 
 测试全部在临时夹具目录中进行，不会读写真实数据。覆盖：孤儿/延续段识别、会话删除的跨库与文件清理、
-项目解绑与级联删除、孤儿清理、幂等性、运行中拦截、路径越界校验、HTTP API 端到端流程。
+项目解绑与级联删除、孤儿清理、幂等性、运行中拦截、路径越界校验、HTTP API 端到端流程，
+以及 Windows 目录定位、盘符/UNC/扩展路径归一化、SQLite URI、进程查询和命令行扫描。
 
 ## 代码结构
 
@@ -138,6 +166,8 @@ tests/
 
 ## 说明
 
-- 本工具针对当前 macOS 版 ChatGPT/Codex 桌面端的本地数据格式编写；应用升级导致表结构变化时，
+- 本工具支持 Windows / macOS 中采用 `.codex` SQLite、rollout 及 Codex 支持目录布局的数据；
+  不适用于使用其他存储格式的 ChatGPT 客户端，也不会清理 WSL 内部的数据（需在 WSL 中单独指定路径运行）。
+  应用升级导致表结构变化时，
   缺失的表/列会被安全跳过，预览里会反映实际能清理的内容。
 - 未包含在同一次删除里的数据（例如日志、记忆、产物）仍可在预览的“高级清理选项”中勾选后一并清理。

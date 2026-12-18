@@ -246,7 +246,7 @@ class RemoverHandler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/assets/"):
                 name = path[len("/assets/") :]
-                if not name or "/" in name or name.startswith("."):
+                if not name or any(c in name for c in ("/", "\\", ":")) or name.startswith("."):
                     self._json({"error": "not_found"}, 404)
                     return
                 self._serve_file(WEB_DIR / name)
